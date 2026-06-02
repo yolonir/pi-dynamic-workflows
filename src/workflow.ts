@@ -216,12 +216,13 @@ export async function runWorkflow<T = unknown>(
 
     const assignedPhase = agentOptions.phase ?? state.currentPhase;
     const requestedLabel = agentOptions.label?.trim();
-    // Precedence: explicit agentOptions.model > phase model (meta.phases[].model).
-    const modelSpec = agentOptions.model ?? resolveModelForPhase(assignedPhase, routingConfig);
-    // For display in /workflows: the model this agent runs on — its explicit/phase
-    // spec, else the session's main model. The real resolved id overrides this via
-    // onModelResolved once the subagent session is created.
-    let displayModel = modelSpec ?? options.mainModel;
+    // Precedence: explicit agentOptions.model > phase model (meta.phases[].model)
+    // > parent session model. Passing the parent model avoids SDK fallback to a
+    // different provider when the workflow author intentionally omits opts.model.
+    const modelSpec = agentOptions.model ?? resolveModelForPhase(assignedPhase, routingConfig) ?? options.mainModel;
+    // For display in /workflows: the model this agent runs on. The real resolved
+    // id overrides this via onModelResolved once the subagent session is created.
+    let displayModel = modelSpec;
 
     // Deterministic resume key: assigned at lexical call time, before the limiter,
     // so parallel()/pipeline() fan-out is reproducible for a fixed script.

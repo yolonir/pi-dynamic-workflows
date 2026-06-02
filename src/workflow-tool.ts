@@ -1,7 +1,7 @@
 import { defineTool, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
-import { listAvailableModelSpecs } from "./agent.js";
+import { listScopedModelSpecs } from "./agent.js";
 import {
   createToolUpdateWorkflowDisplay,
   createWorkflowSnapshot,
@@ -15,21 +15,18 @@ import { WorkflowManager } from "./workflow-manager.js";
 import { createWorkflowStorage, type WorkflowStorage } from "./workflow-saved.js";
 
 /**
- * Per-agent model-routing policy handed to the workflow author (the model). It
- * states the rule and lists the user's currently available models, then lets the
- * author choose each agent's model via opts.model — no hardcoded family mapping.
+ * Concise model-routing guidance. Keep this short: the parent session model is
+ * the default, and only the user's scoped/cycling models are listed for opt-in
+ * routing instead of every authenticated model in the registry.
  */
 function modelRoutingGuideline(): string {
-  const available = listAvailableModelSpecs();
-  const list = available.length
-    ? `The user's currently available models (route only to these) are: ${available.join(", ")}.`
-    : "Use models the user has configured.";
+  const scoped = listScopedModelSpecs();
+  const list = scoped.length
+    ? `Scoped models available for opts.model: ${scoped.join(", ")}.`
+    : "No scoped models are configured; omit opts.model unless the user names a model.";
   return [
-    "For workflow, decide each agent's model yourself via opts.model, following this policy:",
-    "If the user named a specific model, use exactly that.",
-    "Otherwise, for exploration/search/inventory/gathering agents, pick a model one tier BELOW the main model in the SAME family (e.g. Claude→Haiku, ChatGPT/GPT→a mini, DeepSeek→a lighter/flash variant), choosing the closest match from the available list.",
-    "For analysis/synthesis/judgment/decision/verification agents, omit opts.model so the agent runs on the main model.",
-    "Never route to a model that is not in the available list; if no suitable lighter sibling exists, omit opts.model (use the main model).",
+    "For workflow model routing, omit opts.model by default so agents use the current Pi model.",
+    "If the user names a model, use exactly that; otherwise only route explicitly when choosing from scoped models.",
     list,
   ].join(" ");
 }
@@ -122,7 +119,9 @@ export function createWorkflowTool(options: WorkflowToolOptions = {}): ToolDefin
     prepareArguments(args) {
       return normalizeWorkflowToolArgs(args);
     },
-    async execute(_toolCallId, params, signal, onUpdate, _ctx) {
+    async execute(_toolCallId, params, signal, onUpdate, ctx) {
+      const currentModel = ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined;
+      manager.setMainModel(currentModel);
       const script = normalizeWorkflowScript(params.script);
       const parsed = parseWorkflowScript(script);
 

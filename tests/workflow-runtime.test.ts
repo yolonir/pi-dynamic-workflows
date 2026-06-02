@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { AgentUsage } from "../src/agent.js";
+import { WorkflowError, WorkflowErrorCode } from "../src/errors.js";
 import { type JournalEntry, runWorkflow } from "../src/workflow.js";
 
 /** Agent runner that counts real invocations and echoes a per-call result. */
@@ -66,7 +67,21 @@ test("runWorkflow falls back to an estimate when provider reports total === 0", 
   assert.equal(result.tokenUsage?.cost, 0);
 });
 
-test("runWorkflow routes models: explicit opts.model > phase model > default", async () => {
+test("runWorkflow aborts on non-recoverable agent errors", async () => {
+  await assert.rejects(
+    runWorkflow(twoAgentScript, {
+      agent: {
+        async run() {
+          throw new WorkflowError("provider failed", WorkflowErrorCode.AGENT_EXECUTION_ERROR, { recoverable: false });
+        },
+      },
+      persistLogs: false,
+    }),
+    /provider failed/,
+  );
+});
+
+test("runWorkflow routes models: explicit opts.model > phase model > parent session model", async () => {
   const seen: Array<string | undefined> = [];
   const capturingAgent = {
     async run(_prompt: string, options: { model?: string; onUsage?: (u: AgentUsage) => void }) {
@@ -83,12 +98,12 @@ test("runWorkflow routes models: explicit opts.model > phase model > default", a
   await agent('explicit wins', { label: 'e', model: 'explicit-model' })
   await agent('phase routed', { label: 'p' })
   phase('B')
-  await agent('no model -> default', { label: 'n' })
+  await agent('no model -> parent', { label: 'n' })
   return {}`;
 
-  await runWorkflow(script, { agent: capturingAgent, persistLogs: false });
+  await runWorkflow(script, { agent: capturingAgent, mainModel: "parent-model", persistLogs: false });
 
-  assert.deepEqual(seen, ["explicit-model", "phase-a-model", undefined]);
+  assert.deepEqual(seen, ["explicit-model", "phase-a-model", "parent-model"]);
 });
 
 const resumeScript = `export const meta = { name: 'resume_demo', description: 'resume' }

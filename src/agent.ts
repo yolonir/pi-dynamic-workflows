@@ -12,6 +12,7 @@ import {
   type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 import type { Static, TSchema } from "typebox";
+import { WorkflowError, WorkflowErrorCode } from "./errors.js";
 import { createStructuredOutputTool, type StructuredOutputCapture } from "./structured-output.js";
 
 export interface WorkflowAgentOptions {
@@ -26,8 +27,7 @@ export interface WorkflowAgentOptions {
 
 /**
  * List the user's currently available models (those with auth configured) as
- * `provider/modelId` specs. Used to tell the workflow author which models it may
- * route agents to. Best-effort: returns [] if the registry can't be built.
+ * `provider/modelId` specs. Best-effort: returns [] if the registry can't be built.
  */
 export function listAvailableModelSpecs(): string[] {
   try {
@@ -38,6 +38,26 @@ export function listAvailableModelSpecs(): string[] {
   } catch {
     return [];
   }
+}
+
+/**
+ * List the user's scoped/cycling models from settings. This is intentionally much
+ * smaller than listAvailableModelSpecs(), which can include every authenticated
+ * provider model and bloat the workflow tool prompt by thousands of characters.
+ */
+export function listScopedModelSpecs(): string[] {
+  try {
+    const dir = getAgentDir();
+    const settings = SettingsManager.create(process.cwd(), dir);
+    const scoped = settings.getEnabledModels() ?? [];
+    return Array.from(new Set(scoped.map(stripThinkingSuffix).filter(Boolean)));
+  } catch {
+    return [];
+  }
+}
+
+function stripThinkingSuffix(spec: string): string {
+  return spec.trim().replace(/:(off|minimal|low|medium|high|xhigh)$/i, "");
 }
 
 /** Real token/cost usage for a single subagent run, read from the SDK session. */
@@ -173,6 +193,9 @@ export class WorkflowAgent {
       await session.prompt(this.buildPrompt(prompt, options as AgentRunOptions<any>, Boolean(options.schema)));
       if (options.signal?.aborted) throw new Error("Subagent was aborted");
 
+      const assistantMessage = this.lastAssistantMessage(session.messages);
+      this.assertAssistantSucceeded(assistantMessage);
+
       if (options.schema) {
         if (!capture.called) {
           throw new Error("Subagent finished without calling structured_output");
@@ -180,7 +203,7 @@ export class WorkflowAgent {
         return capture.value as AgentRunResult<TSchemaDef>;
       }
 
-      return this.lastAssistantText(session.messages) as AgentRunResult<TSchemaDef>;
+      return this.assistantText(assistantMessage) as AgentRunResult<TSchemaDef>;
     } finally {
       removeAbortListener?.();
       // Read real usage before disposing — dispose tears down the session state.
@@ -226,16 +249,32 @@ export class WorkflowAgent {
     return parts.join("\n\n");
   }
 
-  private lastAssistantText(messages: unknown[]): string {
+  private lastAssistantMessage(
+    messages: unknown[],
+  ): (Partial<AssistantMessage> & { stopReason?: string; errorMessage?: string }) | undefined {
     for (let i = messages.length - 1; i >= 0; i--) {
-      const message = messages[i] as Partial<AssistantMessage> | undefined;
-      if (message?.role !== "assistant" || !Array.isArray(message.content)) continue;
-      const text = message.content
-        .filter((part): part is TextContent => part.type === "text")
-        .map((part) => part.text)
-        .join("");
-      if (text.trim()) return text;
+      const message = messages[i] as Partial<AssistantMessage> & { stopReason?: string; errorMessage?: string };
+      if (message?.role === "assistant") return message;
     }
-    return "";
+  }
+
+  private assertAssistantSucceeded(
+    message: (Partial<AssistantMessage> & { stopReason?: string; errorMessage?: string }) | undefined,
+  ): void {
+    if (!message) return;
+    if (message.stopReason === "error" || message.errorMessage) {
+      const detail = message.errorMessage ? `: ${message.errorMessage}` : "";
+      throw new WorkflowError(`Subagent provider error${detail}`, WorkflowErrorCode.AGENT_EXECUTION_ERROR, {
+        recoverable: false,
+      });
+    }
+  }
+
+  private assistantText(message: Partial<AssistantMessage> | undefined): string {
+    if (!Array.isArray(message?.content)) return "";
+    return message.content
+      .filter((part): part is TextContent => part.type === "text")
+      .map((part) => part.text)
+      .join("");
   }
 }
